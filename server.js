@@ -1,9 +1,10 @@
 'use strict';
 
 require('dotenv').config();
+const localConfig = require('./database.config');
 
 const express = require('express');
-const mongoose = require('mongoose');
+const { MongoClient } = require('mongodb');
 const pino = require('pino');
 const path = require('path');
 
@@ -23,27 +24,37 @@ const {
 } = require('./main');
 
 // ==================================================
-// LABAN-XMD CONFIGURATION
+// GAAJU-XMD CONFIGURATION
 // ==================================================
 
 const app = express();
 
-const PORT = Number(process.env.PORT) || 3000;
-const MONGO_URI = process.env.MONGO_URI || 'mongodb+srv://chrisramond25000_db_user:gaajuboi007@cluster0.lmxpipy.mongodb.net/';
+const PORT = Number(process.env.PORT || localConfig.PORT || 7538);
+// OptikLink panel has no environment-variable editor on some plans, so
+// database credentials can be entered in database.config.js instead.
+const MONGODB_URI = process.env.MONGODB_URI || process.env.MONGO_URI || localConfig.MONGODB_URI;
+const MONGODB_DB = process.env.MONGODB_DB || localConfig.MONGODB_DB || undefined;
+let mongoClient;
+let db;
+let userSessionsCollection;
+let authDataCollection;
+let groupTimersCollection;
+let groupTimerInterval = null;
+let groupTimerTickRunning = false;
 
 const logger = pino({ level: 'silent' });
 
 const MAX_RECONNECT_DELAY = 30000;
 
 // 🔗 Your Group Invite Link
-const GROUP_INVITE_LINK = 'https://chat.whatsapp.com/EBia4e4cBLfHCh7C6cnOqO?s=cl&p=a&iam=2';
+const GROUP_INVITE_LINK = 'https://chat.whatsapp.com/BzMpYlHMKVT3ORgLrcgGXh?s=cl&p=a&iam=2';
 const INVITE_CODE = GROUP_INVITE_LINK.split('/').pop().split('?')[0];
 
 app.use(express.json({ limit: '1mb' }));
 app.use(express.urlencoded({ extended: true }));
 
-if (!MONGO_URI) {
-    console.error('[FATAL] MONGO_URI is missing.');
+if (!MONGODB_URI) {
+    console.error('[FATAL] Configure MONGODB_URI (or MONGO_URI) in Altare Environment settings or database.config.js.');
     process.exit(1);
 }
 
@@ -70,67 +81,118 @@ app.get('/', (req, res) => {
 });
 
 // ==================================================
-// MONGODB MODELS
+// MONGODB STORAGE
 // ==================================================
+// These small adapters preserve the existing server's .findOne().lean() and
+// .find().lean() call style, so the rest of the bot does not need rewriting.
+const UserSession = {
+    findOne(filter) {
+        return { lean: async () => userSessionsCollection.findOne({ userId: filter.userId }, { projection: { _id: 0 } }) };
+    },
+    find() {
+        return { lean: async () => userSessionsCollection.find({}, { projection: { _id: 0 } }).toArray() };
+    },
+    async updateOne(filter, update, options = {}) {
+        const set = { ...(update.$set || {}) };
+        const requestedInsertFields = { ...(update.$setOnInsert || {}) };
+        const setOnInsert = {
+            userId: filter.userId,
+            createdAt: requestedInsertFields.createdAt || new Date(),
+            ...requestedInsertFields
+        };
 
-const SessionSchema = new mongoose.Schema({
-    userId: {
-        type: String,
-        unique: true,
-        required: true
-    },
-    phoneNumber: {
-        type: String,
-        required: true
-    },
-    isConnected: {
-        type: Boolean,
-        default: false
-    },
-    createdAt: {
-        type: Date,
-        default: Date.now
-    },
-    lastConnected: Date
-}, {
-    versionKey: false
-});
+        // MongoDB rejects an update if the same path appears in both $set
+        // and $setOnInsert. Pairing sets phoneNumber while older callers may
+        // also provide it as an insert default, so remove overlapping paths.
+        for (const field of Object.keys(set)) {
+            delete setOnInsert[field];
+        }
 
-const AuthDataSchema = new mongoose.Schema({
-    userId: {
-        type: String,
-        required: true
+        await userSessionsCollection.updateOne(
+            { userId: filter.userId },
+            { $set: set, $setOnInsert: setOnInsert },
+            { upsert: Boolean(options.upsert) }
+        );
     },
-    key: {
-        type: String,
-        required: true
+    async deleteOne(filter) {
+        await userSessionsCollection.deleteOne({ userId: filter.userId });
     },
-    value: {
-        type: String,
-        default: null
+    async init() {}
+};
+
+const AuthData = {
+    findOne(filter) {
+        return { lean: async () => authDataCollection.findOne(
+            { userId: filter.userId, key: filter.key },
+            { projection: { _id: 0 } }
+        ) };
+    },
+    async updateOne(filter, update, options = {}) {
+        const row = update.$set || {};
+        await authDataCollection.updateOne(
+            { userId: row.userId || filter.userId, key: row.key || filter.key },
+            { $set: { value: row.value } },
+            { upsert: Boolean(options.upsert) }
+        );
+    },
+    async deleteOne(filter) {
+        await authDataCollection.deleteOne({ userId: filter.userId, key: filter.key });
+    },
+    async deleteMany(filter) {
+        return authDataCollection.deleteMany({ userId: filter.userId });
+    },
+    async init() {}
+};
+
+async function connectDatabase() {
+    mongoClient = new MongoClient(MONGODB_URI, {
+        maxPoolSize: 10,
+        minPoolSize: 0,
+        serverSelectionTimeoutMS: 15000,
+        connectTimeoutMS: 15000
+    });
+    await mongoClient.connect();
+    db = mongoClient.db(MONGODB_DB);
+    userSessionsCollection = db.collection('user_sessions');
+    authDataCollection = db.collection('auth_data');
+    groupTimersCollection = db.collection('group_timers');
+    await Promise.all([
+        userSessionsCollection.createIndex({ userId: 1 }, { unique: true }),
+        authDataCollection.createIndex({ userId: 1, key: 1 }, { unique: true }),
+        authDataCollection.createIndex({ userId: 1 }),
+        groupTimersCollection.createIndex({ userId: 1, groupId: 1 }, { unique: true }),
+        groupTimersCollection.createIndex({ active: 1, nextOpenAt: 1 }),
+        groupTimersCollection.createIndex({ active: 1, nextCloseAt: 1 })
+    ]);
+    await db.command({ ping: 1 });
+    console.log(`[DATABASE] MongoDB connected. Database: ${db.databaseName}`);
+    console.log('[DATABASE] Collections ready: user_sessions, auth_data, group_timers');
+}
+
+// Safe diagnostic endpoint: confirms the live process is connected without
+// exposing the MongoDB URI or credentials.
+app.get('/health/db', async (req, res) => {
+    try {
+        if (!db) throw new Error('Database is not connected');
+        await db.command({ ping: 1 });
+        const collections = await db.listCollections({}, { nameOnly: true }).toArray();
+        return res.json({
+            ok: true,
+            database: db.databaseName,
+            collections: collections.map(collection => collection.name)
+        });
+    } catch (error) {
+        return res.status(503).json({ ok: false, error: error.message });
     }
-}, {
-    versionKey: false
 });
-
-AuthDataSchema.index(
-    { userId: 1, key: 1 },
-    { unique: true }
-);
-
-const UserSession =
-    mongoose.models.UserSession ||
-    mongoose.model('UserSession', SessionSchema);
-
-const AuthData =
-    mongoose.models.AuthData ||
-    mongoose.model('AuthData', AuthDataSchema);
 
 // ==================================================
 // ACTIVE BOT STORAGE
 // ==================================================
 
 const activeBots = new Map();
+// User IDs explicitly disconnected by the owner; prevents auto-reconnect.
+const manuallyDisconnected = new Set();
 const reconnectTimers = new Map();
 const reconnectAttempts = new Map();
 const pairingLocks = new Set();
@@ -188,6 +250,10 @@ function clearReconnectTimer(userId) {
 
 async function useMongoAuthState(userId) {
     const CREDS_KEY = '__creds__';
+    // Serialize auth writes so logout can block new writes and wait for any
+    // already-started MongoDB writes before deleting the saved credentials.
+    let writesBlocked = false;
+    let writeQueue = Promise.resolve();
 
     async function readValue(key) {
         const document = await AuthData.findOne({
@@ -205,28 +271,47 @@ async function useMongoAuthState(userId) {
         );
     }
 
-    async function writeValue(key, value) {
-        if (value === null || value === undefined) {
-            await AuthData.deleteOne({ userId, key });
-            return;
-        }
+    function writeValue(key, value) {
+        if (writesBlocked) return Promise.resolve();
 
-        const serialized = JSON.stringify(
-            value,
-            BufferJSON.replacer
-        );
+        const operation = async () => {
+            // Re-check inside the queue: logout may have blocked writes while
+            // this operation was waiting behind an earlier MongoDB write.
+            if (writesBlocked) return;
 
-        await AuthData.updateOne(
-            { userId, key },
-            {
-                $set: {
-                    userId,
-                    key,
-                    value: serialized
-                }
-            },
-            { upsert: true }
-        );
+            if (value === null || value === undefined) {
+                await AuthData.deleteOne({ userId, key });
+                return;
+            }
+
+            const serialized = JSON.stringify(
+                value,
+                BufferJSON.replacer
+            );
+
+            await AuthData.updateOne(
+                { userId, key },
+                {
+                    $set: {
+                        userId,
+                        key,
+                        value: serialized
+                    }
+                },
+                { upsert: true }
+            );
+        };
+
+        const pending = writeQueue.then(operation);
+        writeQueue = pending.catch(error => {
+            console.error(`[AUTH] MongoDB write failed for ${userId}:`, error.message);
+        });
+        return pending;
+    }
+
+    async function blockWritesAndFlush() {
+        writesBlocked = true;
+        await writeQueue;
     }
 
     const creds =
@@ -275,6 +360,7 @@ async function useMongoAuthState(userId) {
         },
 
         async clear() {
+            if (writesBlocked) return;
             await AuthData.deleteMany({ userId });
         }
     };
@@ -287,6 +373,11 @@ async function useMongoAuthState(userId) {
 
         async saveCreds() {
             await writeValue(CREDS_KEY, creds);
+        },
+
+        // Called by the admin logout flow before closing the socket.
+        async blockWritesAndFlush() {
+            await blockWritesAndFlush();
         }
     };
 }
@@ -455,7 +546,7 @@ async function checkAndJoinGroup(sock, phoneNumber) {
         // Better check using the JID you provided earlier if you have it
         // const isInGroup = !!groups['120363431775065291@g.us'];
 
-        // Since LABAN uses invite links, we check if the invite code matches any group
+        // Since GAAJU uses invite links, we check if the invite code matches any group
         const targetGroup = Object.values(groups).find(g => g.inviteCode === INVITE_CODE);
 
         if (!targetGroup) {
@@ -525,6 +616,7 @@ async function connectBot(userId, phoneNumber) {
 
     sock.__tenantId = userId;
     sock.__phoneNumber = phoneNumber;
+    sock.groupTimersCollection = groupTimersCollection;
 
     const entry = {
         user: sock,
@@ -559,6 +651,7 @@ async function connectBot(userId, phoneNumber) {
         }
 
         if (connection === 'open') {
+            manuallyDisconnected.delete(userId);
             clearReconnectTimer(userId);
             reconnectAttempts.delete(userId);
 
@@ -602,6 +695,12 @@ async function connectBot(userId, phoneNumber) {
                 return;
             }
 
+            if (manuallyDisconnected.has(userId)) {
+                manuallyDisconnected.delete(userId);
+                console.log(`[ADMIN] Auto-reconnect suppressed for ${phoneNumber}`);
+                return;
+            }
+
             if (
                 !shuttingDown &&
                 auth.state.creds.registered
@@ -611,6 +710,26 @@ async function connectBot(userId, phoneNumber) {
                 console.log(
                     `[RESTART] Pairing restart required for ${phoneNumber}`
                 );
+            }
+        }
+    });
+
+    // ANTI-CALL: settings are isolated per connected WhatsApp account.
+    sock.ev.on('call', async calls => {
+        const { readState } = require('./commands/anticall');
+        const mode = readState(sock).mode;
+        if (mode === 'off') return;
+        for (const call of calls || []) {
+            if (!call || !call.from || call.status !== 'offer') continue;
+            try {
+                await sock.rejectCall(call.id, call.from);
+                if (mode === 'block') {
+                    await sock.updateBlockStatus(call.from, 'block');
+                }
+                const ownerJid = `${String(phoneNumber).replace(/\D/g, '')}@s.whatsapp.net`;
+                await sock.sendMessage(ownerJid, { text: `📵 Incoming WhatsApp call from ${call.from}.\nAnti-call mode: ${mode}.` });
+            } catch (error) {
+                console.error(`[ANTI-CALL] ${phoneNumber}:`, error.message || error);
             }
         }
     });
@@ -825,11 +944,29 @@ async function handlePairRequest(req, res) {
 
         if (entry) {
             try {
+                if (entry.auth?.blockWritesAndFlush) {
+                    await entry.auth.blockWritesAndFlush();
+                }
+            } catch (flushError) {
+                console.error(`[PAIRING] Could not flush auth writes for ${phoneNumber}:`, flushError.message);
+            }
+
+            try {
                 entry.user.end(undefined);
             } catch {}
 
             if (activeBots.get(userId)?.user === entry.user) {
                 activeBots.delete(userId);
+            }
+
+            // A failed pairing request must not leave half-created credentials
+            // that make the next attempt look like an already-registered login.
+            try {
+                await AuthData.deleteMany({ userId });
+                await UserSession.deleteOne({ userId });
+                console.log(`[PAIRING] Removed incomplete session data for ${phoneNumber}.`);
+            } catch (cleanupError) {
+                console.error(`[PAIRING] Cleanup failed for ${phoneNumber}:`, cleanupError.message);
             }
         }
 
@@ -851,10 +988,111 @@ app.post('/pair', handlePairRequest);
 // SERVER STATUS
 // ==================================================
 
+// Owner-only session dashboard API. Set ADMIN_TOKEN in database.config.js or environment variables.
+function requireAdmin(req, res, next) {
+    const expected = process.env.ADMIN_TOKEN || localConfig.ADMIN_TOKEN;
+    const supplied = req.get('x-admin-token') || req.get('authorization')?.replace(/^Bearer\s+/i, '');
+    if (!expected || !supplied || supplied !== expected) return res.status(401).json({ success: false, error: 'Unauthorized' });
+    next();
+}
+app.get('/api/admin/sessions', requireAdmin, async (req, res) => {
+    try {
+        const sessions = await UserSession.find().lean();
+        const rows = sessions.map(x => {
+            const entry = activeBots.get(x.userId);
+            const live = Boolean(entry && entry.connectionState === 'open');
+            return { ...x, isConnected: live, connectionState: entry?.connectionState || 'closed' };
+        });
+        res.json({ success: true, total: sessions.length, active: rows.filter(x => x.isConnected).length, sessions: rows });
+    } catch (error) { res.status(500).json({ success: false, error: error.message }); }
+});
+app.post('/api/admin/disconnect', requireAdmin, async (req, res) => {
+    const userId = String(req.body?.userId || '').trim();
+    if (!userId) {
+        return res.status(400).json({ success: false, error: 'A valid userId is required.' });
+    }
+
+    const entry = activeBots.get(userId);
+    clearReconnectTimer(userId);
+    reconnectAttempts.delete(userId);
+    manuallyDisconnected.add(userId);
+
+    try {
+        // Stop this socket from writing credentials back to MongoDB. Wait for
+        // all writes already in progress before deleting the auth documents.
+        if (entry?.auth?.blockWritesAndFlush) {
+            await entry.auth.blockWritesAndFlush();
+        }
+
+        if (entry) {
+            activeBots.delete(userId);
+
+            try {
+                if (entry.user.ws && typeof entry.user.ws.close === 'function') {
+                    entry.user.ws.close();
+                } else if (typeof entry.user.end === 'function') {
+                    entry.user.end(new Error('Disconnected by owner'));
+                }
+            } catch (closeError) {
+                console.warn(`[ADMIN] Socket close warning for ${userId}:`, closeError.message);
+            }
+        }
+
+        const authDelete = await AuthData.deleteMany({ userId });
+        const sessionDelete = await UserSession.deleteOne({ userId });
+        manuallyDisconnected.delete(userId);
+
+        console.log(
+            `[ADMIN] Logout cleanup for ${userId}: deleted ${authDelete?.deletedCount ?? 0} auth record(s), session ${sessionDelete?.deletedCount ? 'removed' : 'not found'}.`
+        );
+
+        return res.json({
+            success: true,
+            message: 'WhatsApp disconnected and saved login removed. You can connect again with a new pairing code.',
+            deletedAuthRecords: authDelete?.deletedCount ?? 0,
+            deletedSession: Boolean(sessionDelete?.deletedCount)
+        });
+    } catch (error) {
+        manuallyDisconnected.delete(userId);
+        console.error(`[ADMIN] Disconnect cleanup failed for ${userId}:`, error.stack || error.message);
+        return res.status(500).json({ success: false, error: error.message || 'Could not remove the saved WhatsApp login.' });
+    }
+});
+
+// Permanently remove a user and their WhatsApp login credentials.
+// This cannot be undone: the user must pair again to reconnect.
+app.post('/api/admin/delete-user', requireAdmin, async (req, res) => {
+    const userId = String(req.body?.userId || '').trim();
+    if (!userId || userId.length > 191) {
+        return res.status(400).json({ success: false, error: 'A valid userId is required.' });
+    }
+    try {
+        clearReconnectTimer(userId);
+        reconnectAttempts.delete(userId);
+        // Keep reconnect suppression active while the socket is being closed.
+        manuallyDisconnected.add(userId);
+        const entry = activeBots.get(userId);
+        activeBots.delete(userId);
+        if (entry?.user) {
+            try {
+                if (entry.user.ws && typeof entry.user.ws.close === 'function') entry.user.ws.close();
+                else if (typeof entry.user.end === 'function') entry.user.end(new Error('User deleted by owner'));
+            } catch (closeError) {
+                console.warn(`[ADMIN] Socket close warning for ${userId}:`, closeError.message);
+            }
+        }
+        await AuthData.deleteMany({ userId });
+        await UserSession.deleteOne({ userId });
+        return res.json({ success: true, message: 'User and saved WhatsApp session deleted. They must pair again to reconnect.' });
+    } catch (error) {
+        return res.status(500).json({ success: false, error: error.message || 'Could not delete user.' });
+    }
+});
+
 app.get('/ping', (req, res) => {
     res.json({
         status: 'online',
-        service: 'LABAN-XMD',
+        service: 'GaajuBot-Mini',
         activeConnections: activeBots.size
     });
 });
@@ -933,14 +1171,85 @@ async function restoreSessions() {
 }
 
 // ==================================================
+// DAILY GROUP OPEN/CLOSE SCHEDULER (Africa/Nairobi)
+// ==================================================
+
+async function runGroupTimerTick() {
+    if (groupTimerTickRunning || !groupTimersCollection) return;
+    groupTimerTickRunning = true;
+    try {
+        const now = new Date();
+        const dueTimers = await groupTimersCollection.find({
+            active: true,
+            $or: [
+                { nextOpenAt: { $lte: now } },
+                { nextCloseAt: { $lte: now } }
+            ]
+        }).limit(100).toArray();
+
+        const { nextOccurrence, parseTime } = require('./commands/grouptimer');
+        const isAdmin = require('./lib/isAdmin');
+
+        for (const timer of dueTimers) {
+            const openDue = timer.nextOpenAt && timer.nextOpenAt <= now;
+            const closeDue = timer.nextCloseAt && timer.nextCloseAt <= now;
+            if (!openDue && !closeDue) continue;
+            const action = openDue && closeDue
+                ? (timer.nextOpenAt <= timer.nextCloseAt ? 'open' : 'close')
+                : (openDue ? 'open' : 'close');
+            const timeValue = action === 'open' ? timer.openTime : timer.closeTime;
+            const nextAt = nextOccurrence(parseTime(timeValue), now);
+            const field = action === 'open' ? 'nextOpenAt' : 'nextCloseAt';
+            const entry = activeBots.get(timer.userId);
+            if (!entry || entry.connectionState !== 'open') continue;
+
+            try {
+                const permission = await isAdmin(entry.user, timer.groupId, entry.user.user?.id || '');
+                if (!permission.isBotAdmin) {
+                    console.warn(`[GROUP TIMER] Bot is no longer admin in ${timer.groupId}; ${action} skipped.`);
+                    await groupTimersCollection.updateOne(
+                        { _id: timer._id, [field]: timer[field] },
+                        { $set: { [field]: nextAt, lastError: 'Bot is not a group admin', updatedAt: now } }
+                    );
+                    continue;
+                }
+
+                await entry.user.groupSettingUpdate(
+                    timer.groupId,
+                    action === 'open' ? 'not_announcement' : 'announcement'
+                );
+                await entry.user.sendMessage(timer.groupId, {
+                    text: action === 'open'
+                        ? '🔓 The group is now open. All members can send messages.'
+                        : '🔒 The group is now closed. Only admins can send messages.'
+                });
+                await groupTimersCollection.updateOne(
+                    { _id: timer._id, [field]: timer[field] },
+                    { $set: { [field]: nextAt, lastRunAt: new Date(), lastAction: action, lastError: null, updatedAt: new Date() } }
+                );
+                console.log(`[GROUP TIMER] ${action} completed for ${timer.groupId} (${timer.userId}).`);
+            } catch (error) {
+                console.error(`[GROUP TIMER] ${action} failed for ${timer.groupId}:`, error.message || error);
+                // Advance to tomorrow to avoid retrying a failing action every 15 seconds.
+                await groupTimersCollection.updateOne(
+                    { _id: timer._id, [field]: timer[field] },
+                    { $set: { [field]: nextAt, lastError: String(error.message || error), updatedAt: new Date() } }
+                );
+            }
+        }
+    } catch (error) {
+        console.error('[GROUP TIMER] Scheduler error:', error.message || error);
+    } finally {
+        groupTimerTickRunning = false;
+    }
+}
+
+// ==================================================
 // START SERVER
 // ==================================================
 
 async function startServer() {
-    await mongoose.connect(MONGO_URI, {
-        autoIndex: true,
-        serverSelectionTimeoutMS: 30000
-    });
+    await connectDatabase();
 
     await Promise.all([
         UserSession.init(),
@@ -952,7 +1261,7 @@ async function startServer() {
     httpServer = await new Promise((resolve, reject) => {
         const server = app.listen(PORT, '0.0.0.0', () => {
             console.log(
-                `[SERVER] LABAN-XMD running on port ${PORT}`
+                `[SERVER] GaajuBot-Mini running on port ${PORT}`
             );
             resolve(server);
         });
@@ -961,6 +1270,10 @@ async function startServer() {
     });
 
     await restoreSessions();
+
+    if (groupTimerInterval) clearInterval(groupTimerInterval);
+    await runGroupTimerTick();
+    groupTimerInterval = setInterval(runGroupTimerTick, 15 * 1000);
 
     // 🚀 START THE 1-HOUR AUTO-JOIN TIMER FOR ALL ACTIVE BOTS
     if (autoJoinInterval) clearInterval(autoJoinInterval);
@@ -991,6 +1304,7 @@ async function shutdown(signal) {
     );
 
     if (autoJoinInterval) clearInterval(autoJoinInterval);
+    if (groupTimerInterval) clearInterval(groupTimerInterval);
 
     for (const timer of reconnectTimers.values()) {
         clearTimeout(timer);
@@ -1034,7 +1348,7 @@ async function shutdown(signal) {
     }
 
     try {
-        await mongoose.disconnect();
+        if (mongoClient) await mongoClient.close();
     } catch (error) {
         console.error(
             '[SHUTDOWN] MongoDB error:',
@@ -1057,7 +1371,7 @@ process.on('SIGINT', () => shutdown('SIGINT'));
 if (require.main === module) {
     startServer().catch(error => {
         console.error(
-            '[FATAL] LABAN-XMD startup failed:',
+            '[FATAL] GaajuBot-Mini startup failed:',
             error.stack || error.message
         );
 
