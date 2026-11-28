@@ -1,11 +1,11 @@
 {
-  "name": "laban-xmd",
+  "name": "moon-multi-user-altare",
   "version": "1.0.0",
-  "description": "LABAN-XMD multi-user WhatsApp bot command package",
+  "description": "Multi-user WhatsApp bot with MongoDB-backed isolated sessions",
   "main": "server.js",
   "scripts": {
     "start": "node server.js",
-    "start:optimized": "node --max-old-space-size=512 server.js"
+    "start:optimized": "node --max-old-space-size=768 server.js"
   },
   "keywords": [
     "whatsapp-bot"
@@ -53,7 +53,7 @@
     "ruhend-scraper": "^8.3.0",
     "safe-stable-stringify": "^2.5.0",
     "set-cookie": "^0.0.4",
-    "sharp": "^0.32.6",
+    "sharp": "^0.34.5",
     "tough-cookie": "^5.0.0",
     "translate-google-api": "^1.0.4",
     "ws": "^8.17.1",
@@ -65,12 +65,12 @@
     "ytdl-core": "^4.11.5",
     "@distube/ytdl-core": "^4.15.4",
     "express": "^4.19.2",
-    "mongoose": "^8.4.0"
+    "mongodb": "^6.17.0"
   },
   "overrides": {
     "jimp": "^1.6.0"
   },
   "engines": {
-    "node": ">=20.0.0"
+    "node": "22.x"
   }
 }
