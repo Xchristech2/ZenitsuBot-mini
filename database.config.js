@@ -11,5 +11,5 @@ module.exports = {
 
   MONGODB_DB: process.env.MONGODB_DB || 'moon_whatsapp',
 
-  ADMIN_TOKEN: process.env.ADMIN_TOKEN || 'PUT_NEW_ADMIN_TOKEN_HERE'
+  ADMIN_TOKEN: process.env.ADMIN_TOKEN || 'Gaaju'
 };
