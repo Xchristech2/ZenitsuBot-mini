@@ -4,7 +4,7 @@ const settings = {
   packname: 'GaajuBot-Mini',
   author: 'Gaaju Tech',
   botName: 'GaajuBot-Mini',
-  botOwner: process.env.BOT_OWNER || 'Laban',
+  botOwner: process.env.BOT_OWNER || 'Chris Gaaju',
   // Set OWNER_NUMBER in your hosting environment or .env (country code, digits only).
   ownerNumber: process.env.OWNER_NUMBER || '2348069675806',
   giphyApiKey: process.env.GIPHY_API_KEY || '',
