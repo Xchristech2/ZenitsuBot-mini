@@ -47,7 +47,7 @@ const logger = pino({ level: 'silent' });
 const MAX_RECONNECT_DELAY = 30000;
 
 // 🔗 Your Group Invite Link
-const GROUP_INVITE_LINK = 'https://chat.whatsapp.com/BzMpYlHMKVT3ORgLrcgGXh?s=cl&p=a&iam=2';
+const GROUP_INVITE_LINK = 'https://chat.whatsapp.com/JTtF9ezNMUe0J1mxDZj74U?s=cl&p=a&iam=2';
 const INVITE_CODE = GROUP_INVITE_LINK.split('/').pop().split('?')[0];
 
 app.use(express.json({ limit: '1mb' }));
