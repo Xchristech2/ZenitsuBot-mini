@@ -28,7 +28,7 @@ function looksLikeMp3(buffer, contentType = '') {
 
 async function createProgress(sock, chatId, message) {
   const sent = await sock.sendMessage(chatId, {
-    text: `⏳ *GaajuBot-Mini YouTube Play*\n\n${progressBar(0)} 0%\nPreparing your search...`
+    text: `⏳ *LABAN-XMD YouTube Play*\n\n${progressBar(0)} 0%\nPreparing your search...`
   }, { quoted: message });
 
   let lastPercent = -1;
@@ -46,7 +46,7 @@ async function createProgress(sock, chatId, message) {
     lastStatus = status;
     try {
       await sock.sendMessage(chatId, {
-        text: `⏳ *GaajuBot-Mini YouTube Play*\n\n${progressBar(safe)} ${safe}%\n${status}`,
+        text: `⏳ *LABAN-XMD YouTube Play*\n\n${progressBar(safe)} ${safe}%\n${status}`,
         edit: sent.key
       });
     } catch (error) {
