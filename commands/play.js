@@ -108,7 +108,7 @@ async function playCommand(sock, chatId, message) {
       validateStatus: status => status >= 200 && status < 500,
       headers: {
         Accept: 'application/json',
-        'User-Agent': 'GaajuBot-Mini/1.0'
+        'User-Agent': 'LABAN-XMD/1.0'
       }
     });
 
