@@ -160,14 +160,13 @@ global.channelLink = process.env.CHANNEL_LINK || '';
 global.botname = settings.botName || 'GaajuBot-Mini';
 global.ytch = process.env.YT_CHANNEL || 'Xchristech';
 
-// Add this near the top of main.js with other global configurations
 const channelInfo = {
     contextInfo: {
         forwardingScore: 1,
         isForwarded: true,
         forwardedNewsletterMessageInfo: {
-            newsletterJid: '120363406588763460@newsletter', // Your new channel JID
-            newsletterName: 'Gaaju-Update', // Change to your channel name
+            newsletterJid: '120363406588763460@newsletter',
+            newsletterName: 'Gaaju-Update',
             serverMessageId: -1
         }
     }
@@ -180,18 +179,11 @@ async function handleMessages(sock, messageUpdate, printLog) {
         if (!message?.message) return;
         if (type !== 'notify') return;
 
-        // Per-connected-account auto recording/typing feature.
         await autorecordtypeFeature.onMessage(sock, message);
-
-        // Handle autoread functionality
         await handleAutoread(sock, message);
 
-        // Store message for antidelete feature
-        if (message.message) {
-            storeMessage(sock, message);
-        }
+        if (message.message) storeMessage(sock, message);
 
-        // Handle message revocation
         if (message.message?.protocolMessage?.type === 0) {
             await handleMessageRevocation(sock, message);
             return;
@@ -206,19 +198,18 @@ async function handleMessages(sock, messageUpdate, printLog) {
         // Handle button responses
         if (message.message?.buttonsResponseMessage) {
             const buttonId = message.message.buttonsResponseMessage.selectedButtonId;
-            const chatId = message.key.remoteJid;
+            const btnChatId = message.key.remoteJid;
 
             if (buttonId === 'channel') {
-                await sock.sendMessage(chatId, {
+                await sock.sendMessage(btnChatId, {
                     text: '📢 *Join our Channel:*\nhttps://whatsapp.com/channel/0029VbBvGgyFsn0alyIDjw0z'
                 }, { quoted: message });
                 return;
             } else if (buttonId === 'owner') {
-                const ownerCommand = require('./commands/owner');
-                await ownerCommand(sock, chatId);
+                await ownerCommand(sock, btnChatId);
                 return;
             } else if (buttonId === 'support') {
-                await sock.sendMessage(chatId, {
+                await sock.sendMessage(btnChatId, {
                     text: `🔗 *Support*\nhttps://chat.whatsapp.com/BzMpYlHMKVT3ORgLrcgGXh?mode=wwt`
                 }, { quoted: message });
                 return;
@@ -234,30 +225,26 @@ async function handleMessages(sock, messageUpdate, printLog) {
             ''
         ).toLowerCase().replace(/\.\s+/g, '.').trim();
 
-        // Preserve raw message for commands like .tag that need original casing
         const rawText = message.message?.conversation?.trim() ||
             message.message?.extendedTextMessage?.text?.trim() ||
             message.message?.imageMessage?.caption?.trim() ||
             message.message?.videoMessage?.caption?.trim() ||
             '';
 
-        // Only log command usage
         if (userMessage.startsWith('.')) {
             console.log(`📝 Command used in ${isGroup ? 'group' : 'private'}: ${userMessage}`);
         }
-        // Read bot mode once; don't early-return so moderation can still run in private mode
+
         let isPublic = true;
         try {
             const data = JSON.parse(fs.readFileSync('./data/messageCount.json'));
             if (typeof data.isPublic === 'boolean') isPublic = data.isPublic;
         } catch (error) {
             console.error('Error checking access mode:', error);
-            // default isPublic=true on error
         }
         const isOwnerOrSudoCheck = message.key.fromMe || senderIsOwnerOrSudo;
-        // Check if user is banned (skip ban check for unban command)
+
         if (isBanned(senderId) && !userMessage.startsWith('.unban')) {
-            // Only respond occasionally to avoid spam
             if (Math.random() < 0.1) {
                 await sock.sendMessage(chatId, {
                     text: '❌ You are banned from using the bot. Contact an admin to get unbanned.',
@@ -267,41 +254,28 @@ async function handleMessages(sock, messageUpdate, printLog) {
             return;
         }
 
-        // First check if it's a game move
+        // Game move
         if (/^[1-9]$/.test(userMessage) || userMessage.toLowerCase() === 'surrender') {
             await handleTicTacToeMove(sock, chatId, senderId, userMessage);
             return;
         }
 
-        /*  // Basic message response in private chat
-          if (!isGroup && (userMessage === 'hi' || userMessage === 'hello' || userMessage === 'bot' || userMessage === 'hlo' || userMessage === 'hey' || userMessage === 'bro')) {
-              await sock.sendMessage(chatId, {
-                  text: 'Hi, How can I help you?\nYou can use .menu for more info and commands.',
-                  ...channelInfo
-              });
-              return;
-          } */
-
         if (!message.key.fromMe) incrementMessageCount(chatId, senderId);
 
-        // Check for bad words and antilink FIRST, before ANY other processing
-        // Always run moderation in groups, regardless of mode
+        // Moderation (always in groups)
         if (isGroup) {
-            // Catch non-BAE5 bot IDs (3EB0 etc.) that weren't dropped in index.js
             await handleAntibotDetection(sock, message);
             if (userMessage) {
                 await handleBadwordDetection(sock, chatId, message, userMessage, senderId);
             }
-            // Antilink checks message text internally, so run it even if userMessage is empty
             await Antilink(message, sock);
         }
 
-        // PM blocker: block non-owner DMs when enabled (do not ban)
+        // PM blocker
         if (!isGroup && !message.key.fromMe && !senderIsSudo) {
             try {
                 const pmState = readPmBlockerState();
                 if (pmState.enabled) {
-                    // Inform user, delay, then block without banning globally
                     await sock.sendMessage(chatId, { text: pmState.message || 'Private messages are blocked. Please contact the owner in groups only.' });
                     await new Promise(r => setTimeout(r, 1500));
                     try { await sock.updateBlockStatus(chatId, 'block'); } catch (e) { }
@@ -310,40 +284,30 @@ async function handleMessages(sock, messageUpdate, printLog) {
             } catch (e) { }
         }
 
-        // Then check for command prefix
         if (!userMessage.startsWith('.')) {
-            // Show typing indicator if autotyping is enabled
             await handleAutotypingForMessage(sock, chatId, userMessage);
-
             if (isGroup) {
-                // Always run moderation features (antitag) regardless of mode
                 await handleTagDetection(sock, chatId, message, senderId);
                 await handleMentionDetection(sock, chatId, message);
-
-                // Only run chatbot in public mode or for owner/sudo
                 if (isPublic || isOwnerOrSudoCheck) {
                     await handleChatbotResponse(sock, chatId, message, userMessage, senderId);
                 }
             }
             return;
         }
-        // In private mode, only owner/sudo can run commands
-        if (!isPublic && !isOwnerOrSudoCheck) {
-            return;
-        }
 
-        // List of admin commands
-        const adminCommands = ['.mute', '.unmute', '.ban', '.unban', '.promote', '.demote', '.kick', '.tagall', '.tagnotadmin', '.hidetag', '.antilink', '.antitag', '.antibot', '.nobot', '.setgdesc', '.setgname', '.setgpp', '.groupstatus', '.togstatus', '.swgc', '.gstatus', '.gs', '.grouptimer'];
+        if (!isPublic && !isOwnerOrSudoCheck) return;
+
+        // Command categories
+        const adminCommands = ['.mute', '.unmute', '.ban', '.unban', '.promote', '.demote', '.kick', '.tagall', '.tagnotadmin', '.hidetag', '.antilink', '.antitag', '.antibot', '.nobot', '.setgdesc', '.setgname', '.setgpp', '.groupstatus', '.togstatus', '.swgc', '.gstatus', '.gs', '.grouptimer', '.welcome', '.goodbye', '.antibadword', '.chatbot'];
         const isAdminCommand = adminCommands.some(cmd => userMessage.startsWith(cmd));
 
-        // List of owner commands
-        const ownerCommands = ['.mode', '.autostatus', '.autoviewstatus', '.autoreactstatus', '.autostatusreact', '.autostatusreply', '.savestatus', '.savesm', '.savest', '.antidelete', '.antideletestatus', '.cleartmp', '.setpp', '.clearsession', '.areact', '.autoreact', '.autotyping', '.autoread', '.autorecordtype', '.pmblocker'];
+        const ownerCommands = ['.mode', '.autostatus', '.autoviewstatus', '.autoreactstatus', '.autostatusreact', '.autostatusreply', '.savestatus', '.savesm', '.savest', '.antidelete', '.antideletestatus', '.cleartmp', '.setpp', '.clearsession', '.areact', '.autoreact', '.autotyping', '.autoread', '.autorecordtype', '.pmblocker', '.anticall', '.sudo'];
         const isOwnerCommand = ownerCommands.some(cmd => userMessage.startsWith(cmd));
 
         let isSenderAdmin = false;
         let isBotAdmin = false;
 
-        // Check admin status only for admin commands in groups
         if (isGroup && isAdminCommand) {
             const adminStatus = await isAdmin(sock, chatId, senderId);
             isSenderAdmin = adminStatus.isSenderAdmin;
@@ -354,25 +318,27 @@ async function handleMessages(sock, messageUpdate, printLog) {
                 return;
             }
 
-            if (
+            const needsSenderAdmin = (
                 userMessage.startsWith('.mute') ||
                 userMessage === '.unmute' ||
                 userMessage.startsWith('.ban') ||
                 userMessage.startsWith('.unban') ||
                 userMessage.startsWith('.promote') ||
-                userMessage.startsWith('.demote')
-            ) {
-                if (!isSenderAdmin && !message.key.fromMe) {
-                    await sock.sendMessage(chatId, {
-                        text: 'Sorry, only group admins can use this command.',
-                        ...channelInfo
-                    }, { quoted: message });
-                    return;
-                }
+                userMessage.startsWith('.demote') ||
+                userMessage.startsWith('.welcome') ||
+                userMessage.startsWith('.goodbye') ||
+                userMessage.startsWith('.antibadword') ||
+                userMessage.startsWith('.chatbot')
+            );
+            if (needsSenderAdmin && !isSenderAdmin && !message.key.fromMe) {
+                await sock.sendMessage(chatId, {
+                    text: 'Sorry, only group admins can use this command.',
+                    ...channelInfo
+                }, { quoted: message });
+                return;
             }
         }
 
-        // Check owner status for owner commands
         if (isOwnerCommand) {
             if (!message.key.fromMe && !senderIsOwnerOrSudo) {
                 await sock.sendMessage(chatId, { text: '❌ This command is only available for the owner or sudo!' }, { quoted: message });
@@ -380,11 +346,12 @@ async function handleMessages(sock, messageUpdate, printLog) {
             }
         }
 
-        // Command handlers - Execute commands immediately without waiting for typing indicator
-        // We'll show typing indicator after command execution if needed
         let commandExecuted = false;
+        const args = userMessage.split(/\s+/).slice(1);
+        const argString = args.join(' ');
 
         switch (true) {
+            // ─────────── Basic / info ───────────
             case userMessage === '.simage': {
                 const quotedMessage = message.message?.extendedTextMessage?.contextInfo?.quotedMessage;
                 if (quotedMessage?.stickerMessage) {
@@ -395,14 +362,325 @@ async function handleMessages(sock, messageUpdate, printLog) {
                 commandExecuted = true;
                 break;
             }
+            case userMessage === '.help' || userMessage === '.menu' || userMessage === '.bot' || userMessage === '.list':
+                await helpCommand(sock, chatId, message, global.channelLink);
+                commandExecuted = true;
+                break;
+            case userMessage === '.ping':
+                await pingCommand(sock, chatId, message);
+                commandExecuted = true;
+                break;
+            case userMessage === '.alive':
+                await aliveCommand(sock, chatId, message);
+                commandExecuted = true;
+                break;
+            case userMessage === '.owner':
+                await ownerCommand(sock, chatId);
+                commandExecuted = true;
+                break;
+            case userMessage === '.git' || userMessage === '.github' || userMessage === '.sc' || userMessage === '.script' || userMessage === '.repo':
+                await githubCommand(sock, chatId, message);
+                commandExecuted = true;
+                break;
+            case userMessage === '.settings':
+                await settingsCommand(sock, chatId, message);
+                commandExecuted = true;
+                break;
+            case userMessage.startsWith('.update'):
+                await updateCommand(sock, chatId, message);
+                commandExecuted = true;
+                break;
+            case userMessage.startsWith('.sudo'):
+                await sudoCommand(sock, chatId, message, senderId);
+                commandExecuted = true;
+                break;
+
+            // ─────────── Stickers ───────────
+            case userMessage === '.sticker' || userMessage === '.s':
+                await stickerCommand(sock, chatId, message);
+                commandExecuted = true;
+                break;
+            case userMessage.startsWith('.take') || userMessage.startsWith('.steal'):
+                await takeCommand(sock, chatId, message);
+                commandExecuted = true;
+                break;
+            case userMessage.startsWith('.stickercrop'):
+                await stickercropCommand(sock, chatId, message);
+                commandExecuted = true;
+                break;
+            case userMessage.startsWith('.stickertelegram') || userMessage.startsWith('.stickertele'):
+                await stickerTelegramCommand(sock, chatId, message);
+                commandExecuted = true;
+                break;
+            case userMessage.startsWith('.emojimix'):
+                await emojimixCommand(sock, chatId, message);
+                commandExecuted = true;
+                break;
+            case userMessage.startsWith('.attp'):
+                await attpCommand(sock, chatId, message);
+                commandExecuted = true;
+                break;
+            case userMessage.startsWith('.textmaker') || userMessage.startsWith('.textpro'):
+                await textmakerCommand(sock, chatId, message, argString);
+                commandExecuted = true;
+                break;
+
+            // ─────────── Media download ───────────
+            case userMessage.startsWith('.play'):
+                if (!argString) {
+                    await sock.sendMessage(chatId, { text: 'Usage: .play <song name>', ...channelInfo }, { quoted: message });
+                } else {
+                    await playCommand(sock, chatId, message, argString);
+                }
+                commandExecuted = true;
+                break;
+            case userMessage.startsWith('.song'):
+                if (!argString) {
+                    await sock.sendMessage(chatId, { text: 'Usage: .song <song name>', ...channelInfo }, { quoted: message });
+                } else {
+                    await songCommand(sock, chatId, message, argString);
+                }
+                commandExecuted = true;
+                break;
+            case userMessage.startsWith('.video'):
+                if (!argString) {
+                    await sock.sendMessage(chatId, { text: 'Usage: .video <query>', ...channelInfo }, { quoted: message });
+                } else {
+                    await videoCommand(sock, chatId, message, argString);
+                }
+                commandExecuted = true;
+                break;
+            case userMessage.startsWith('.yta') || userMessage.startsWith('.ytmp3'):
+                await playCommand(sock, chatId, message, argString);
+                commandExecuted = true;
+                break;
+            case userMessage.startsWith('.y tv') || userMessage.startsWith('.ytv'):
+                await videoCommand(sock, chatId, message, argString);
+                commandExecuted = true;
+                break;
+            case userMessage.startsWith('.tiktok') || userMessage.startsWith('.ttdl') || userMessage.startsWith('.tt '):
+                await tiktokCommand(sock, chatId, message);
+                commandExecuted = true;
+                break;
+            case userMessage.startsWith('.instagram') || userMessage.startsWith('.ig'):
+                await instagramCommand(sock, chatId, message);
+                commandExecuted = true;
+                break;
+            case userMessage.startsWith('.facebook') || userMessage.startsWith('.fb'):
+                await facebookCommand(sock, chatId, message);
+                commandExecuted = true;
+                break;
+            case userMessage.startsWith('.twitter') || userMessage.startsWith('.tw') || userMessage.startsWith('.x '):
+                await twitterCommand(sock, chatId, message);
+                commandExecuted = true;
+                break;
+            case userMessage.startsWith('.spotify') || userMessage.startsWith('.sp'):
+                await spotifyCommand(sock, chatId, message, argString);
+                commandExecuted = true;
+                break;
+            case userMessage.startsWith('.igs'):
+                await igsCommand(sock, chatId, message, argString);
+                commandExecuted = true;
+                break;
+
+            // ─────────── AI / image gen ───────────
+            case userMessage.startsWith('.ai'):
+                await aiCommand(sock, chatId, message, argString);
+                commandExecuted = true;
+                break;
+            case userMessage.startsWith('.imagine'):
+                await imagineCommand(sock, chatId, message, argString);
+                commandExecuted = true;
+                break;
+            case userMessage.startsWith('.sora'):
+                await soraCommand(sock, chatId, message, argString);
+                commandExecuted = true;
+                break;
+            case userMessage.startsWith('.removebg'):
+                await removebgCommand(sock, chatId, message);
+                commandExecuted = true;
+                break;
+            case userMessage.startsWith('.remini'):
+                await reminiCommand(sock, chatId, message);
+                commandExecuted = true;
+                break;
+            case userMessage.startsWith('.blur'):
+                {
+                    const qm = message.message?.extendedTextMessage?.contextInfo?.quotedMessage;
+                    await blurCommand(sock, chatId, message, qm);
+                }
+                commandExecuted = true;
+                break;
+
+            // ─────────── Utilities ───────────
+            case userMessage.startsWith('.translate') || userMessage.startsWith('.trt'):
+                await handleTranslateCommand(sock, chatId, message, userMessage);
+                commandExecuted = true;
+                break;
+            case userMessage.startsWith('.ss') || userMessage.startsWith('.screenshot'):
+                await handleSsCommand(sock, chatId, message, argString);
+                commandExecuted = true;
+                break;
+            case userMessage.startsWith('.url'):
+                await urlCommand(sock, chatId, message, argString);
+                commandExecuted = true;
+                break;
+
+            // ─────────── Fun / games ───────────
+            case userMessage === '.meme':
+                await memeCommand(sock, chatId, message);
+                commandExecuted = true;
+                break;
+            case userMessage === '.joke':
+                await jokeCommand(sock, chatId, message);
+                commandExecuted = true;
+                break;
+            case userMessage === '.quote':
+                await quoteCommand(sock, chatId, message);
+                commandExecuted = true;
+                break;
+            case userMessage === '.fact':
+                await factCommand(sock, chatId, message, message);
+                commandExecuted = true;
+                break;
+            case userMessage.startsWith('.weather'):
+                {
+                    const city = userMessage.slice(9).trim();
+                    if (city) await weatherCommand(sock, chatId, message, city);
+                    else await sock.sendMessage(chatId, { text: 'Please specify a city, e.g., .weather London', ...channelInfo }, { quoted: message });
+                }
+                commandExecuted = true;
+                break;
+            case userMessage === '.news':
+                await newsCommand(sock, chatId);
+                commandExecuted = true;
+                break;
+            case userMessage.startsWith('.ttt') || userMessage.startsWith('.tictactoe'):
+                await tictactoeCommand(sock, chatId, senderId, argString);
+                commandExecuted = true;
+                break;
+            case userMessage.startsWith('.move'):
+                {
+                    const position = parseInt(args[0]);
+                    if (isNaN(position)) await sock.sendMessage(chatId, { text: 'Please provide a valid position number for Tic-Tac-Toe move.', ...channelInfo }, { quoted: message });
+                    else await handleTicTacToeMove(sock, chatId, senderId, String(position));
+                }
+                commandExecuted = true;
+                break;
+            case userMessage === '.topmembers':
+                topMembers(sock, chatId, isGroup);
+                commandExecuted = true;
+                break;
+            case userMessage.startsWith('.hangman'):
+                startHangman(sock, chatId);
+                commandExecuted = true;
+                break;
+            case userMessage.startsWith('.guess'):
+                if (args[0]) guessLetter(sock, chatId, args[0]);
+                else await sock.sendMessage(chatId, { text: 'Please guess a letter using .guess <letter>', ...channelInfo }, { quoted: message });
+                commandExecuted = true;
+                break;
+            case userMessage.startsWith('.trivia'):
+                startTrivia(sock, chatId);
+                commandExecuted = true;
+                break;
+            case userMessage.startsWith('.answer'):
+                if (argString) answerTrivia(sock, chatId, argString);
+                else await sock.sendMessage(chatId, { text: 'Please provide an answer using .answer <answer>', ...channelInfo }, { quoted: message });
+                commandExecuted = true;
+                break;
+            case userMessage.startsWith('.compliment'):
+                await complimentCommand(sock, chatId, message);
+                commandExecuted = true;
+                break;
+            case userMessage.startsWith('.insult'):
+                await insultCommand(sock, chatId, message);
+                commandExecuted = true;
+                break;
+            case userMessage.startsWith('.8ball'):
+                await eightBallCommand(sock, chatId, argString);
+                commandExecuted = true;
+                break;
+            case userMessage.startsWith('.lyrics'):
+                await lyricsCommand(sock, chatId, argString, message);
+                commandExecuted = true;
+                break;
+            case userMessage.startsWith('.simp'):
+                {
+                    const quotedMsg = message.message?.extendedTextMessage?.contextInfo?.quotedMessage;
+                    const mentionedJid = message.message?.extendedTextMessage?.contextInfo?.mentionedJid || [];
+                    await simpCommand(sock, chatId, quotedMsg, mentionedJid, senderId);
+                }
+                commandExecuted = true;
+                break;
+            case userMessage.startsWith('.stupid') || userMessage.startsWith('.itssostupid') || userMessage.startsWith('.iss'):
+                {
+                    const stupidQuotedMsg = message.message?.extendedTextMessage?.contextInfo?.quotedMessage;
+                    const stupidMentionedJid = message.message?.extendedTextMessage?.contextInfo?.mentionedJid || [];
+                    await stupidCommand(sock, chatId, stupidQuotedMsg, stupidMentionedJid, senderId, args);
+                }
+                commandExecuted = true;
+                break;
+            case userMessage === '.dare':
+                await dareCommand(sock, chatId, message);
+                commandExecuted = true;
+                break;
+            case userMessage === '.truth':
+                await truthCommand(sock, chatId, message);
+                commandExecuted = true;
+                break;
+            case userMessage.startsWith('.flirt'):
+                await flirtCommand(sock, chatId, message);
+                commandExecuted = true;
+                break;
+            case userMessage.startsWith('.character'):
+                await characterCommand(sock, chatId, message);
+                commandExecuted = true;
+                break;
+            case userMessage.startsWith('.wasted'):
+                await wastedCommand(sock, chatId, message);
+                commandExecuted = true;
+                break;
+            case userMessage.startsWith('.ship'):
+                await shipCommand(sock, chatId, message);
+                commandExecuted = true;
+                break;
+            case userMessage.startsWith('.goodnight') || userMessage.startsWith('.gn'):
+                await goodnightCommand(sock, chatId, message);
+                commandExecuted = true;
+                break;
+            case userMessage.startsWith('.shayari'):
+                await shayariCommand(sock, chatId, message);
+                commandExecuted = true;
+                break;
+            case userMessage.startsWith('.roseday') || userMessage.startsWith('.rose'):
+                await rosedayCommand(sock, chatId, message);
+                commandExecuted = true;
+                break;
+            case userMessage.startsWith('.anime'):
+                await animeCommand(sock, chatId, message);
+                commandExecuted = true;
+                break;
+            case userMessage.startsWith('.pies') || userMessage === '.pies':
+                await piesCommand(sock, chatId, message, argString);
+                commandExecuted = true;
+                break;
+            case userMessage.startsWith('.misc'):
+                await miscCommand(sock, chatId, message, argString);
+                commandExecuted = true;
+                break;
+
+            // ─────────── Moderation ───────────
             case userMessage.startsWith('.kick'):
-                const mentionedJidListKick = message.message.extendedTextMessage?.contextInfo?.mentionedJid || [];
-                await kickCommand(sock, chatId, senderId, mentionedJidListKick, message);
+                {
+                    const mentionedJidListKick = message.message.extendedTextMessage?.contextInfo?.mentionedJid || [];
+                    await kickCommand(sock, chatId, senderId, mentionedJidListKick, message);
+                }
+                commandExecuted = true;
                 break;
             case userMessage.startsWith('.mute'):
                 {
-                    const parts = userMessage.trim().split(/\s+/);
-                    const muteArg = parts[1];
+                    const muteArg = args[0];
                     const muteDuration = muteArg !== undefined ? parseInt(muteArg, 10) : undefined;
                     if (muteArg !== undefined && (isNaN(muteDuration) || muteDuration <= 0)) {
                         await sock.sendMessage(chatId, { text: 'Please provide a valid number of minutes or use .mute with no number to mute immediately.', ...channelInfo }, { quoted: message });
@@ -410,127 +688,238 @@ async function handleMessages(sock, messageUpdate, printLog) {
                         await muteCommand(sock, chatId, senderId, message, muteDuration);
                     }
                 }
+                commandExecuted = true;
                 break;
             case userMessage === '.unmute':
                 await unmuteCommand(sock, chatId, senderId);
+                commandExecuted = true;
                 break;
             case userMessage.startsWith('.ban'):
-                if (!isGroup) {
-                    if (!message.key.fromMe && !senderIsSudo) {
-                        await sock.sendMessage(chatId, { text: 'Only owner/sudo can use .ban in private chat.' }, { quoted: message });
-                        break;
-                    }
+                if (!isGroup && !message.key.fromMe && !senderIsSudo) {
+                    await sock.sendMessage(chatId, { text: 'Only owner/sudo can use .ban in private chat.' }, { quoted: message });
+                    break;
                 }
                 await banCommand(sock, chatId, message);
+                commandExecuted = true;
                 break;
             case userMessage.startsWith('.unban'):
-                if (!isGroup) {
-                    if (!message.key.fromMe && !senderIsSudo) {
-                        await sock.sendMessage(chatId, { text: 'Only owner/sudo can use .unban in private chat.' }, { quoted: message });
-                        break;
-                    }
+                if (!isGroup && !message.key.fromMe && !senderIsSudo) {
+                    await sock.sendMessage(chatId, { text: 'Only owner/sudo can use .unban in private chat.' }, { quoted: message });
+                    break;
                 }
                 await unbanCommand(sock, chatId, message);
-                break;
-            case userMessage.startsWith('.grouptimer'):
-                await grouptimerCommand(sock, chatId, senderId, userMessage.split(/\s+/).slice(1), message);
-                commandExecuted = true;
-                break;
-            case userMessage === '.help' || userMessage === '.menu' || userMessage === '.bot' || userMessage === '.list':
-                await helpCommand(sock, chatId, message, global.channelLink);
-                commandExecuted = true;
-                break;
-            case userMessage === '.sticker' || userMessage === '.s':
-                await stickerCommand(sock, chatId, message);
                 commandExecuted = true;
                 break;
             case userMessage.startsWith('.warnings'):
-                const mentionedJidListWarnings = message.message.extendedTextMessage?.contextInfo?.mentionedJid || [];
-                await warningsCommand(sock, chatId, mentionedJidListWarnings);
+                {
+                    const mentionedJidListWarnings = message.message.extendedTextMessage?.contextInfo?.mentionedJid || [];
+                    await warningsCommand(sock, chatId, mentionedJidListWarnings);
+                }
+                commandExecuted = true;
                 break;
             case userMessage.startsWith('.warn'):
-                const mentionedJidListWarn = message.message.extendedTextMessage?.contextInfo?.mentionedJid || [];
-                await warnCommand(sock, chatId, senderId, mentionedJidListWarn, message);
+                {
+                    const mentionedJidListWarn = message.message.extendedTextMessage?.contextInfo?.mentionedJid || [];
+                    await warnCommand(sock, chatId, senderId, mentionedJidListWarn, message);
+                }
+                commandExecuted = true;
                 break;
-            case userMessage.startsWith('.tts'):
-                const text = userMessage.slice(4).trim();
-                await ttsCommand(sock, chatId, text, message);
+            case userMessage.startsWith('.promote'):
+                {
+                    const mentioned = message.message.extendedTextMessage?.contextInfo?.mentionedJid || [];
+                    await promoteCommand(sock, chatId, mentioned, message);
+                }
+                commandExecuted = true;
+                break;
+            case userMessage.startsWith('.demote'):
+                {
+                    const mentioned = message.message.extendedTextMessage?.contextInfo?.mentionedJid || [];
+                    await demoteCommand(sock, chatId, mentioned, message);
+                }
+                commandExecuted = true;
+                break;
+            case userMessage === '.tagall':
+                await tagAllCommand(sock, chatId, senderId, message);
+                commandExecuted = true;
+                break;
+            case userMessage === '.tagnotadmin':
+                await tagNotAdminCommand(sock, chatId, senderId, message);
+                commandExecuted = true;
+                break;
+            case userMessage.startsWith('.hidetag'):
+                {
+                    const messageText = rawText.slice(8).trim();
+                    const replyMessage = message.message?.extendedTextMessage?.contextInfo?.quotedMessage || null;
+                    await hideTagCommand(sock, chatId, senderId, messageText, replyMessage, message);
+                }
+                commandExecuted = true;
+                break;
+            case userMessage.startsWith('.tag'):
+                {
+                    const messageText = rawText.slice(4).trim();
+                    const replyMessage = message.message?.extendedTextMessage?.contextInfo?.quotedMessage || null;
+                    await tagCommand(sock, chatId, senderId, messageText, replyMessage, message);
+                }
+                commandExecuted = true;
+                break;
+            case userMessage.startsWith('.antibot') || userMessage.startsWith('.nobot'):
+                await antibotCommand(sock, chatId, message, senderId);
+                commandExecuted = true;
+                break;
+            case userMessage.startsWith('.antilink'):
+                if (!isGroup) { await sock.sendMessage(chatId, { text: 'This command can only be used in groups.', ...channelInfo }, { quoted: message }); return; }
+                if (!isBotAdmin) { await sock.sendMessage(chatId, { text: 'Please make the bot an admin first.', ...channelInfo }, { quoted: message }); return; }
+                await handleAntilinkCommand(sock, chatId, userMessage, senderId, isSenderAdmin, message);
+                commandExecuted = true;
+                break;
+            case userMessage.startsWith('.antitag'):
+                if (!isGroup) { await sock.sendMessage(chatId, { text: 'This command can only be used in groups.', ...channelInfo }, { quoted: message }); return; }
+                if (!isBotAdmin) { await sock.sendMessage(chatId, { text: 'Please make the bot an admin first.', ...channelInfo }, { quoted: message }); return; }
+                await handleAntitagCommand(sock, chatId, userMessage, senderId, isSenderAdmin, message);
+                commandExecuted = true;
+                break;
+            case userMessage.startsWith('.antibadword'):
+                if (!isGroup) { await sock.sendMessage(chatId, { text: 'This command can only be used in groups.', ...channelInfo }, { quoted: message }); return; }
+                {
+                    const s = await isAdmin(sock, chatId, senderId);
+                    isSenderAdmin = s.isSenderAdmin;
+                    isBotAdmin = s.isBotAdmin;
+                    if (!isBotAdmin) { await sock.sendMessage(chatId, { text: '*Bot must be admin to use this feature*', ...channelInfo }, { quoted: message }); return; }
+                    await antibadwordCommand(sock, chatId, message, senderId, isSenderAdmin);
+                }
+                commandExecuted = true;
+                break;
+            case userMessage.startsWith('.chatbot'):
+                if (!isGroup) { await sock.sendMessage(chatId, { text: 'This command can only be used in groups.', ...channelInfo }, { quoted: message }); return; }
+                {
+                    const s = await isAdmin(sock, chatId, senderId);
+                    isSenderAdmin = s.isSenderAdmin;
+                    if (!isSenderAdmin && !message.key.fromMe) {
+                        await sock.sendMessage(chatId, { text: 'Only group admins can configure the chatbot.', ...channelInfo }, { quoted: message });
+                    } else {
+                        await handleChatbotCommand(sock, chatId, message, argString);
+                    }
+                }
+                commandExecuted = true;
                 break;
             case userMessage.startsWith('.delete') || userMessage.startsWith('.del'):
                 await deleteCommand(sock, chatId, message, senderId);
+                commandExecuted = true;
                 break;
-            case userMessage.startsWith('.attp'):
-                await attpCommand(sock, chatId, message);
+            case userMessage === '.clear':
+                await clearCommand(sock, chatId);
+                commandExecuted = true;
+                break;
+            case userMessage.startsWith('.welcome'):
+                if (isGroup) {
+                    if (!isSenderAdmin) {
+                        const s = await isAdmin(sock, chatId, senderId);
+                        isSenderAdmin = s.isSenderAdmin;
+                    }
+                    if (isSenderAdmin || message.key.fromMe) await welcomeCommand(sock, chatId, message);
+                    else await sock.sendMessage(chatId, { text: 'Sorry, only group admins can use this command.', ...channelInfo }, { quoted: message });
+                } else {
+                    await sock.sendMessage(chatId, { text: 'This command can only be used in groups.', ...channelInfo }, { quoted: message });
+                }
+                commandExecuted = true;
+                break;
+            case userMessage.startsWith('.goodbye'):
+                if (isGroup) {
+                    if (!isSenderAdmin) {
+                        const s = await isAdmin(sock, chatId, senderId);
+                        isSenderAdmin = s.isSenderAdmin;
+                    }
+                    if (isSenderAdmin || message.key.fromMe) await goodbyeCommand(sock, chatId, message);
+                    else await sock.sendMessage(chatId, { text: 'Sorry, only group admins can use this command.', ...channelInfo }, { quoted: message });
+                } else {
+                    await sock.sendMessage(chatId, { text: 'This command can only be used in groups.', ...channelInfo }, { quoted: message });
+                }
+                commandExecuted = true;
+                break;
+            case userMessage.startsWith('.groupinfo'):
+                await groupInfoCommand(sock, chatId, message);
+                commandExecuted = true;
+                break;
+            case userMessage.startsWith('.resetlink'):
+                await resetlinkCommand(sock, chatId, message);
+                commandExecuted = true;
+                break;
+            case userMessage.startsWith('.staff'):
+                await staffCommand(sock, chatId, message);
+                commandExecuted = true;
+                break;
+            case userMessage.startsWith('.grouptimer'):
+                await grouptimerCommand(sock, chatId, senderId, args, message);
+                commandExecuted = true;
+                break;
+            case userMessage.startsWith('.setgdesc'):
+                await setGroupDescription(sock, chatId, message);
+                commandExecuted = true;
+                break;
+            case userMessage.startsWith('.setgname'):
+                await setGroupName(sock, chatId, message);
+                commandExecuted = true;
+                break;
+            case userMessage.startsWith('.setgpp'):
+                await setGroupPhoto(sock, chatId, message);
+                commandExecuted = true;
                 break;
 
+            // ─────────── Owner / settings ───────────
             case userMessage === '.settings':
                 await settingsCommand(sock, chatId, message);
+                commandExecuted = true;
                 break;
             case userMessage.startsWith('.mode'):
-                // Check if sender is the owner
-                if (!message.key.fromMe && !senderIsOwnerOrSudo) {
-                    await sock.sendMessage(chatId, { text: 'Only bot owner can use this command!', ...channelInfo }, { quoted: message });
-                    return;
+                {
+                    let data;
+                    try {
+                        data = JSON.parse(fs.readFileSync('./data/messageCount.json'));
+                    } catch (error) {
+                        console.error('Error reading access mode:', error);
+                        await sock.sendMessage(chatId, { text: 'Failed to read bot mode status', ...channelInfo });
+                        break;
+                    }
+                    const action = args[0]?.toLowerCase();
+                    if (!action) {
+                        const currentMode = data.isPublic ? 'public' : 'private';
+                        await sock.sendMessage(chatId, {
+                            text: `Current bot mode: *${currentMode}*\n\nUsage: .mode public/private`,
+                            ...channelInfo
+                        }, { quoted: message });
+                        break;
+                    }
+                    if (action !== 'public' && action !== 'private') {
+                        await sock.sendMessage(chatId, { text: 'Usage: .mode public/private', ...channelInfo }, { quoted: message });
+                        break;
+                    }
+                    try {
+                        data.isPublic = action === 'public';
+                        fs.writeFileSync('./data/messageCount.json', JSON.stringify(data, null, 2));
+                        await sock.sendMessage(chatId, { text: `Bot is now in *${action}* mode`, ...channelInfo });
+                    } catch (error) {
+                        console.error('Error updating access mode:', error);
+                        await sock.sendMessage(chatId, { text: 'Failed to update bot access mode', ...channelInfo });
+                    }
                 }
-                // Read current data first
-                let data;
-                try {
-                    data = JSON.parse(fs.readFileSync('./data/messageCount.json'));
-                } catch (error) {
-                    console.error('Error reading access mode:', error);
-                    await sock.sendMessage(chatId, { text: 'Failed to read bot mode status', ...channelInfo });
-                    return;
-                }
-
-                const action = userMessage.split(' ')[1]?.toLowerCase();
-                // If no argument provided, show current status
-                if (!action) {
-                    const currentMode = data.isPublic ? 'public' : 'private';
-                    await sock.sendMessage(chatId, {
-                        text: `Current bot mode: *${currentMode}*\n\nUsage: .mode public/private\n\nExample:\n.mode public - Allow everyone to use bot\n.mode private - Restrict to owner only`,
-                        ...channelInfo
-                    }, { quoted: message });
-                    return;
-                }
-
-                if (action !== 'public' && action !== 'private') {
-                    await sock.sendMessage(chatId, {
-                        text: 'Usage: .mode public/private\n\nExample:\n.mode public - Allow everyone to use bot\n.mode private - Restrict to owner only',
-                        ...channelInfo
-                    }, { quoted: message });
-                    return;
-                }
-
-                try {
-                    // Update access mode
-                    data.isPublic = action === 'public';
-
-                    // Save updated data
-                    fs.writeFileSync('./data/messageCount.json', JSON.stringify(data, null, 2));
-
-                    await sock.sendMessage(chatId, { text: `Bot is now in *${action}* mode`, ...channelInfo });
-                } catch (error) {
-                    console.error('Error updating access mode:', error);
-                    await sock.sendMessage(chatId, { text: 'Failed to update bot access mode', ...channelInfo });
-                }
+                commandExecuted = true;
                 break;
             case userMessage.startsWith('.autorecordtype'):
-                await autorecordtypeFeature.command(sock, chatId, message, userMessage.trim().split(/\s+/).slice(1));
+                await autorecordtypeFeature.command(sock, chatId, message, args);
                 commandExecuted = true;
                 break;
             case userMessage.startsWith('.autoviewstatus'):
-                await autoViewCommand(sock, chatId, message, userMessage.split(/\s+/).slice(1));
+                await autoViewCommand(sock, chatId, message, args);
                 commandExecuted = true;
                 break;
             case userMessage.startsWith('.autoreactstatus') || userMessage.startsWith('.autostatusreact') || userMessage.startsWith('.autostatusreply'):
-                await autoReactCommand(sock, chatId, message, userMessage.split(/\s+/).slice(1));
+                await autoReactCommand(sock, chatId, message, args);
                 commandExecuted = true;
                 break;
             case userMessage.startsWith('.autostatus'):
                 {
-                    const a = userMessage.split(/\s+/).slice(1);
-                    if (a[0] === 'react') await autoReactCommand(sock, chatId, message, a.slice(1));
-                    else await autoViewCommand(sock, chatId, message, a);
+                    if (args[0] === 'react') await autoReactCommand(sock, chatId, message, args.slice(1));
+                    else await autoViewCommand(sock, chatId, message, args);
                 }
                 commandExecuted = true;
                 break;
@@ -539,302 +928,85 @@ async function handleMessages(sock, messageUpdate, printLog) {
                 commandExecuted = true;
                 break;
             case userMessage.startsWith('.antideletestatus'):
-                await antiDeleteStatus.command(sock, chatId, message, userMessage.split(/\s+/).slice(1));
+                await antiDeleteStatus.command(sock, chatId, message, args);
                 commandExecuted = true;
                 break;
             case userMessage.startsWith('.antidelete'):
-                await handleAntideleteCommand(sock, chatId, message, userMessage.split(/\s+/).slice(1).join(' '));
+                await handleAntideleteCommand(sock, chatId, message, argString);
                 commandExecuted = true;
                 break;
             case userMessage.startsWith('.anticall'):
-                if (!message.key.fromMe && !senderIsOwnerOrSudo) {
-                    await sock.sendMessage(chatId, { text: 'Only owner/sudo can use anticall.' }, { quoted: message });
-                    break;
-                }
-                {
-                    const args = userMessage.split(' ').slice(1).join(' ');
-                    await anticallCommand(sock, chatId, message, args);
-                }
-                break;
-            case userMessage.startsWith('.pmblocker'):
-                {
-                    const args = userMessage.split(' ').slice(1).join(' ');
-                    await pmblockerCommand(sock, chatId, message, args);
-                }
+                await anticallCommand(sock, chatId, message, argString);
                 commandExecuted = true;
                 break;
-            case userMessage === '.owner':
-                await ownerCommand(sock, chatId);
+            case userMessage.startsWith('.pmblocker'):
+                await pmblockerCommand(sock, chatId, message, argString);
+                commandExecuted = true;
                 break;
-            case userMessage === '.tagall':
-                await tagAllCommand(sock, chatId, senderId, message);
+            case userMessage.startsWith('.cleartmp'):
+                await clearTmpCommand(sock, chatId, message);
+                commandExecuted = true;
                 break;
-            case userMessage === '.tagnotadmin':
-                await tagNotAdminCommand(sock, chatId, senderId, message);
+            case userMessage.startsWith('.setpp') || userMessage.startsWith('.setprofilepic'):
+                await setProfilePicture(sock, chatId, message);
+                commandExecuted = true;
                 break;
-            case userMessage.startsWith('.hidetag'):
-                {
-                    const messageText = rawText.slice(8).trim();
-                    const replyMessage = message.message?.extendedTextMessage?.contextInfo?.quotedMessage || null;
-                    await hideTagCommand(sock, chatId, senderId, messageText, replyMessage, message);
-                }
+            case userMessage.startsWith('.clearsession'):
+                await clearSessionCommand(sock, chatId, message);
+                commandExecuted = true;
                 break;
-            case userMessage.startsWith('.tag'):
-                const messageText = rawText.slice(4).trim();  // use rawText here, not userMessage
-                const replyMessage = message.message?.extendedTextMessage?.contextInfo?.quotedMessage || null;
-                await tagCommand(sock, chatId, senderId, messageText, replyMessage, message);
+            case userMessage.startsWith('.areact') || userMessage.startsWith('.autoreact'):
+                await handleAreactCommand(sock, chatId, message, argString);
+                commandExecuted = true;
                 break;
-            case userMessage.startsWith('.antibot') || userMessage.startsWith('.nobot'):
-                await antibotCommand(sock, chatId, message, senderId);
+            case userMessage.startsWith('.autotyping'):
+                await autotypingCommand(sock, chatId, message);
+                commandExecuted = true;
                 break;
-            case userMessage.startsWith('.antilink'):
-                if (!isGroup) {
-                    await sock.sendMessage(chatId, {
-                        text: 'This command can only be used in groups.',
-                        ...channelInfo
-                    }, { quoted: message });
-                    return;
-                }
-                if (!isBotAdmin) {
-                    await sock.sendMessage(chatId, {
-                        text: 'Please make the bot an admin first.',
-                        ...channelInfo
-                    }, { quoted: message });
-                    return;
-                }
-                await handleAntilinkCommand(sock, chatId, userMessage, senderId, isSenderAdmin, message);
+            case userMessage.startsWith('.autoread'):
+                await autoreadCommand(sock, chatId, message);
+                commandExecuted = true;
                 break;
-            case userMessage.startsWith('.antitag'):
-                if (!isGroup) {
-                    await sock.sendMessage(chatId, {
-                        text: 'This command can only be used in groups.',
-                        ...channelInfo
-                    }, { quoted: message });
-                    return;
-                }
-                if (!isBotAdmin) {
-                    await sock.sendMessage(chatId, {
-                        text: 'Please make the bot an admin first.',
-                        ...channelInfo
-                    }, { quoted: message });
-                    return;
-                }
-                await handleAntitagCommand(sock, chatId, userMessage, senderId, isSenderAdmin, message);
-                break;
-            case userMessage === '.meme':
-                await memeCommand(sock, chatId, message);
-                break;
-            case userMessage === '.joke':
-                await jokeCommand(sock, chatId, message);
-                break;
-            case userMessage === '.quote':
-                await quoteCommand(sock, chatId, message);
-                break;
-            case userMessage === '.fact':
-                await factCommand(sock, chatId, message, message);
-                break;
-            case userMessage.startsWith('.weather'):
-                const city = userMessage.slice(9).trim();
-                if (city) {
-                    await weatherCommand(sock, chatId, message, city);
-                } else {
-                    await sock.sendMessage(chatId, { text: 'Please specify a city, e.g., .weather London', ...channelInfo }, { quoted: message });
-                }
-                break;
-            case userMessage === '.news':
-                await newsCommand(sock, chatId);
-                break;
-            case userMessage.startsWith('.ttt') || userMessage.startsWith('.tictactoe'):
-                const tttText = userMessage.split(' ').slice(1).join(' ');
-                await tictactoeCommand(sock, chatId, senderId, tttText);
-                break;
-            case userMessage.startsWith('.move'):
-                const position = parseInt(userMessage.split(' ')[1]);
-                if (isNaN(position)) {
-                    await sock.sendMessage(chatId, { text: 'Please provide a valid position number for Tic-Tac-Toe move.', ...channelInfo }, { quoted: message });
-                } else {
-                    await handleTicTacToeMove(sock, chatId, senderId, String(position));
-                }
-                break;
-            case userMessage === '.topmembers':
-                topMembers(sock, chatId, isGroup);
-                break;
-            case userMessage.startsWith('.hangman'):
-                startHangman(sock, chatId);
-                break;
-            case userMessage.startsWith('.guess'):
-                const guessedLetter = userMessage.split(' ')[1];
-                if (guessedLetter) {
-                    guessLetter(sock, chatId, guessedLetter);
-                } else {
-                    sock.sendMessage(chatId, { text: 'Please guess a letter using .guess <letter>', ...channelInfo }, { quoted: message });
-                }
-                break;
-            case userMessage.startsWith('.trivia'):
-                startTrivia(sock, chatId);
-                break;
-            case userMessage.startsWith('.answer'):
-                const answer = userMessage.split(' ').slice(1).join(' ');
-                if (answer) {
-                    answerTrivia(sock, chatId, answer);
-                } else {
-                    sock.sendMessage(chatId, { text: 'Please provide an answer using .answer <answer>', ...channelInfo }, { quoted: message });
-                }
-                break;
-            case userMessage.startsWith('.compliment'):
-                await complimentCommand(sock, chatId, message);
-                break;
-            case userMessage.startsWith('.insult'):
-                await insultCommand(sock, chatId, message);
-                break;
-            case userMessage.startsWith('.8ball'):
-                const question = userMessage.split(' ').slice(1).join(' ');
-                await eightBallCommand(sock, chatId, question);
-                break;
-            case userMessage.startsWith('.lyrics'):
-                const songTitle = userMessage.split(' ').slice(1).join(' ');
-                await lyricsCommand(sock, chatId, songTitle, message);
-                break;
-            case userMessage.startsWith('.simp'):
-                const quotedMsg = message.message?.extendedTextMessage?.contextInfo?.quotedMessage;
-                const mentionedJid = message.message?.extendedTextMessage?.contextInfo?.mentionedJid || [];
-                await simpCommand(sock, chatId, quotedMsg, mentionedJid, senderId);
-                break;
-            case userMessage.startsWith('.stupid') || userMessage.startsWith('.itssostupid') || userMessage.startsWith('.iss'):
-                const stupidQuotedMsg = message.message?.extendedTextMessage?.contextInfo?.quotedMessage;
-                const stupidMentionedJid = message.message?.extendedTextMessage?.contextInfo?.mentionedJid || [];
-                const stupidArgs = userMessage.split(' ').slice(1);
-                await stupidCommand(sock, chatId, stupidQuotedMsg, stupidMentionedJid, senderId, stupidArgs);
-                break;
-            case userMessage === '.dare':
-                await dareCommand(sock, chatId, message);
-                break;
-            case userMessage === '.truth':
-                await truthCommand(sock, chatId, message);
-                break;
-            case userMessage === '.clear':
-                if (isGroup) await clearCommand(sock, chatId);
-                break;
-            case userMessage.startsWith('.promote'):
-                const mentionedJidListPromote = message.message.extendedTextMessage?.contextInfo?.mentionedJid || [];
-                await promoteCommand(sock, chatId, mentionedJidListPromote, message);
-                break;
-            case userMessage.startsWith('.demote'):
-                const mentionedJidListDemote = message.message.extendedTextMessage?.contextInfo?.mentionedJid || [];
-                await demoteCommand(sock, chatId, mentionedJidListDemote, message);
-                break;
-            case userMessage === '.ping':
-                await pingCommand(sock, chatId, message);
-                break;
-            case userMessage === '.alive':
-                await aliveCommand(sock, chatId, message);
-                break;
+
+            // ─────────── Mention ───────────
             case userMessage.startsWith('.mention '):
                 {
-                    const args = userMessage.split(' ').slice(1).join(' ');
                     const isOwner = message.key.fromMe || senderIsSudo;
-                    await mentionToggleCommand(sock, chatId, message, args, isOwner);
+                    await mentionToggleCommand(sock, chatId, message, argString, isOwner);
                 }
+                commandExecuted = true;
                 break;
             case userMessage === '.setmention':
                 {
                     const isOwner = message.key.fromMe || senderIsSudo;
                     await setMentionCommand(sock, chatId, message, isOwner);
                 }
-                break;
-            case userMessage.startsWith('.blur'):
-                const quotedMessage = message.message?.extendedTextMessage?.contextInfo?.quotedMessage;
-                await blurCommand(sock, chatId, message, quotedMessage);
-                break;
-            case userMessage.startsWith('.welcome'):
-                if (isGroup) {
-                    // Check admin status if not already checked
-                    if (!isSenderAdmin) {
-                        const adminStatus = await isAdmin(sock, chatId, senderId);
-                        isSenderAdmin = adminStatus.isSenderAdmin;
-                    }
-
-                    if (isSenderAdmin || message.key.fromMe) {
-                        await welcomeCommand(sock, chatId, message);
-                    } else {
-                        await sock.sendMessage(chatId, { text: 'Sorry, only group admins can use this command.', ...channelInfo }, { quoted: message });
-                    }
-                } else {
-                    await sock.sendMessage(chatId, { text: 'This command can only be used in groups.', ...channelInfo }, { quoted: message });
-                }
-                break;
-            case userMessage.startsWith('.goodbye'):
-                if (isGroup) {
-                    // Check admin status if not already checked
-                    if (!isSenderAdmin) {
-                        const adminStatus = await isAdmin(sock, chatId, senderId);
-                        isSenderAdmin = adminStatus.isSenderAdmin;
-                    }
-
-                    if (isSenderAdmin || message.key.fromMe) {
-                        await goodbyeCommand(sock, chatId, message);
-                    } else {
-                        await sock.sendMessage(chatId, { text: 'Sorry, only group admins can use this command.', ...channelInfo }, { quoted: message });
-                    }
-                } else {
-                    await sock.sendMessage(chatId, { text: 'This command can only be used in groups.', ...channelInfo }, { quoted: message });
-                }
-                break;
-            case userMessage === '.git':
-            case userMessage === '.github':
-            case userMessage === '.sc':
-            case userMessage === '.script':
-            case userMessage === '.repo':
-                await githubCommand(sock, chatId, message);
-                break;
-            case userMessage.startsWith('.antibadword'):
-                if (!isGroup) {
-                    await sock.sendMessage(chatId, { text: 'This command can only be used in groups.', ...channelInfo }, { quoted: message });
-                    return;
-                }
-
-                const adminStatus = await isAdmin(sock, chatId, senderId);
-                isSenderAdmin = adminStatus.isSenderAdmin;
-                isBotAdmin = adminStatus.isBotAdmin;
-
-                if (!isBotAdmin) {
-                    await sock.sendMessage(chatId, { text: '*Bot must be admin to use this feature*', ...channelInfo }, { quoted: message });
-                    return;
-                }
-
-                await antibadwordCommand(sock, chatId, message, senderId, isSenderAdmin);
-                break;
-            case userMessage.startsWith('.chatbot'):
-                if (!isGroup) {
-                    await sock.sendMessage(chatId, { text: 'This command can only be used in groups.', ...channelInfo }, { quoted: message });
-                    return;
-                }
-
-                // Check if sender
-                {
-                    const adminStatus = await isAdmin(sock, chatId, senderId);
-                    isSenderAdmin = adminStatus.isSenderAdmin;
-                    if (!isSenderAdmin && !message.key.fromMe) {
-                        await sock.sendMessage(chatId, { text: 'Only group admins can configure the chatbot.', ...channelInfo }, { quoted: message });
-                    } else {
-                        const args = userMessage.split(/\s+/).slice(1).join(' ');
-                        await handleChatbotCommand(sock, chatId, message, args);
-                    }
-                }
                 commandExecuted = true;
                 break;
-            case userMessage.startsWith('.tiktok') || userMessage.startsWith('.ttdl') || userMessage.startsWith('.tt '):
-                await tiktokCommand(sock, chatId, message);
+
+            // ─────────── View once ───────────
+            case userMessage.startsWith('.viewonce') || userMessage.startsWith('.vv'):
+                await viewOnceCommand(sock, chatId, message);
                 commandExecuted = true;
                 break;
+            case userMessage.startsWith('.vv2'):
+                await vv2Command(sock, chatId, message);
+                commandExecuted = true;
+                break;
+
+            // ─────────── Status ───────────
+            case userMessage.startsWith('.groupstatus'):
+                await groupstatusCommand(sock, chatId, message);
+                commandExecuted = true;
+                break;
+
             default:
                 break;
         }
 
         if (commandExecuted) {
-            try { await handleAutotypingForCommand(sock, chatId); } catch (error) {
-                console.error('[AUTOTYPING] command indicator failed:', error.message);
-            }
+            try { await handleAutotypingForCommand(sock, chatId); }
+            catch (error) { console.error('[AUTOTYPING] command indicator failed:', error.message); }
         }
     } catch (error) {
         console.error('[MESSAGE] handler error:', error.stack || error.message);
