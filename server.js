@@ -746,19 +746,8 @@ async function connectBot(userId, phoneNumber) {
         for (const message of messages) {
             if (!message || !message.message) continue;
 
-            // 🚀 INSTANT AUTO JOIN TRIGGER
-            // If the message is a DM and the bot was removed, it tries to rejoin.
-            if (message.key.remoteJid && !message.key.remoteJid.endsWith('@g.us')) {
-                try {
-                    const groups = await sock.groupFetchAllParticipating();
-                    const targetGroup = Object.values(groups).find(g => g.inviteCode === INVITE_CODE);
-                    if (!targetGroup) {
-                        await checkAndJoinGroup(sock, phoneNumber);
-                    }
-                } catch (e) {
-                    // Ignore check errors to not interrupt messages
-                }
-            }
+            // Do not fetch the full group list for every private message.
+            // Group membership is checked by the scheduled auto-join task instead.
 
             try {
                 await handleMessage(sock, message);
