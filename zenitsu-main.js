@@ -460,6 +460,14 @@ async function handleMessages(sock, messageUpdate, printLog) {
                 await removebgCommand(sock, chatId, message);
                 commandExecuted = true;
                 break;
+            case userMessage.startsWith('.vv2'):
+                await vv2Command(sock, chatId, message);
+                commandExecuted = true;
+                break;
+            case userMessage === '.vv' || userMessage.startsWith('.vv '):
+                await viewOnceCommand(sock, chatId, message);
+                commandExecuted = true;
+                break;
 
             // ── Core commands ──
             case userMessage === '.simage': {
