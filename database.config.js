@@ -9,7 +9,7 @@ module.exports = {
 
   MONGODB_URI: process.env.MONGODB_URI || 'mongodb+srv://chrisramond25000_db_user:gaajuboi007@cluster0.lmxpipy.mongodb.net/',
 
-  MONGODB_DB: process.env.MONGODB_DB || 'moon_whatsapp',
+  MONGODB_DB: process.env.MONGODB_DB || 'new_whatsapp',
 
   ADMIN_TOKEN: process.env.ADMIN_TOKEN || 'Gaaju'
 };
