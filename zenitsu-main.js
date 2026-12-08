@@ -1,29 +1,47 @@
-// 🧹 Fix for ENOSPC / temp overflow in hosted panels
+// 🧹 Temp overflow fix — only redirect when system tmp is low, so we don't
+// accidentally put media I/O on a slow panel disk.
 const fs = require('fs');
 const path = require('path');
+const os = require('os');
 
-// Redirect temp storage away from system /tmp
-const customTemp = path.join(process.cwd(), 'temp');
-if (!fs.existsSync(customTemp)) fs.mkdirSync(customTemp, { recursive: true });
-process.env.TMPDIR = customTemp;
-process.env.TEMP = customTemp;
-process.env.TMP = customTemp;
+let __useCustomTemp = false;
+try {
+    const stat = typeof fs.statfsSync === 'function' ? fs.statfsSync(os.tmpdir()) : null;
+    if (stat && (stat.bavail * stat.bsize) < (100 * 1024 * 1024)) __useCustomTemp = true;
+    if (!stat) __useCustomTemp = true; // statfs unavailable → be safe
+} catch (_) {
+    __useCustomTemp = true;
+}
 
-// Auto-cleaner every 3 hours
-setInterval(() => {
-    fs.readdir(customTemp, (err, files) => {
-        if (err) return;
-        for (const file of files) {
-            const filePath = path.join(customTemp, file);
-            fs.stat(filePath, (err, stats) => {
-                if (!err && Date.now() - stats.mtimeMs > 3 * 60 * 60 * 1000) {
-                    fs.unlink(filePath, () => { });
-                }
-            });
-        }
-    });
-    console.log('🧹 Temp folder auto-cleaned');
-}, 3 * 60 * 60 * 1000);
+if (__useCustomTemp) {
+    const customTemp = path.join(process.cwd(), 'temp');
+    if (!fs.existsSync(customTemp)) fs.mkdirSync(customTemp, { recursive: true });
+    process.env.TMPDIR = customTemp;
+    process.env.TEMP = customTemp;
+    process.env.TMP = customTemp;
+}
+
+// Auto-cleaner every 3 hours (only if we own a temp dir)
+if (__useCustomTemp) {
+    const cleanupDir = process.env.TMPDIR;
+    setInterval(() => {
+        fs.readdir(cleanupDir, (err, files) => {
+            if (err) return;
+            for (const file of files) {
+                const filePath = path.join(cleanupDir, file);
+                fs.stat(filePath, (err, stats) => {
+                    if (!err && Date.now() - stats.mtimeMs > 3 * 60 * 60 * 1000) {
+                        fs.unlink(filePath, () => { });
+                    }
+                });
+            }
+        });
+        console.log('🧹 Temp folder auto-cleaned');
+    }, 3 * 60 * 60 * 1000);
+}
+
+// Only log command usage if explicitly enabled (avoids slow panel log writes)
+const __LOG_COMMANDS = process.env.LOG_COMMANDS === '1';
 
 const settings = require('./settings');
 require('./config.js');
@@ -241,8 +259,8 @@ async function handleMessages(sock, messageUpdate, printLog) {
             message.message?.videoMessage?.caption?.trim() ||
             '';
 
-        // Only log command usage
-        if (userMessage.startsWith('.')) {
+        // Only log command usage if explicitly enabled (avoids slow panel log writes)
+        if (__LOG_COMMANDS && userMessage.startsWith('.')) {
             console.log(`📝 Command used in ${isGroup ? 'group' : 'private'}: ${userMessage}`);
         }
         // Read bot mode once; don't early-return so moderation can still run in private mode
@@ -385,6 +403,65 @@ async function handleMessages(sock, messageUpdate, printLog) {
         let commandExecuted = false;
 
         switch (true) {
+            // ── Heavy media / download commands moved to top for faster matching ──
+            case userMessage.startsWith('.play'):
+                await playCommand(sock, chatId, message);
+                commandExecuted = true;
+                break;
+            case userMessage.startsWith('.song'):
+                await songCommand(sock, chatId, message);
+                commandExecuted = true;
+                break;
+            case userMessage.startsWith('.video'):
+                await videoCommand(sock, chatId, message);
+                commandExecuted = true;
+                break;
+            case userMessage.startsWith('.tiktok') || userMessage.startsWith('.ttdl') || userMessage.startsWith('.tt '):
+                await tiktokCommand(sock, chatId, message);
+                commandExecuted = true;
+                break;
+            case userMessage.startsWith('.instagram') || userMessage.startsWith('.ig'):
+                await instagramCommand(sock, chatId, message);
+                commandExecuted = true;
+                break;
+            case userMessage.startsWith('.facebook') || userMessage.startsWith('.fb'):
+                await facebookCommand(sock, chatId, message);
+                commandExecuted = true;
+                break;
+            case userMessage.startsWith('.twitter'):
+                await twitterCommand(sock, chatId, message);
+                commandExecuted = true;
+                break;
+            case userMessage.startsWith('.spotify'):
+                await spotifyCommand(sock, chatId, message);
+                commandExecuted = true;
+                break;
+            case userMessage.startsWith('.ai'):
+                await aiCommand(sock, chatId, message);
+                commandExecuted = true;
+                break;
+            case userMessage.startsWith('.imagine'):
+                await imagineCommand(sock, chatId, message);
+                commandExecuted = true;
+                break;
+            case userMessage.startsWith('.sora'):
+                await soraCommand(sock, chatId, message);
+                commandExecuted = true;
+                break;
+            case userMessage.startsWith('.igs'):
+                await igsCommand(sock, chatId, message);
+                commandExecuted = true;
+                break;
+            case userMessage.startsWith('.remini'):
+                await reminiCommand(sock, chatId, message);
+                commandExecuted = true;
+                break;
+            case userMessage.startsWith('.removebg'):
+                await removebgCommand(sock, chatId, message);
+                commandExecuted = true;
+                break;
+
+            // ── Core commands ──
             case userMessage === '.simage': {
                 const quotedMessage = message.message?.extendedTextMessage?.contextInfo?.quotedMessage;
                 if (quotedMessage?.stickerMessage) {
@@ -821,10 +898,6 @@ async function handleMessages(sock, messageUpdate, printLog) {
                         await handleChatbotCommand(sock, chatId, message, args);
                     }
                 }
-                commandExecuted = true;
-                break;
-            case userMessage.startsWith('.tiktok') || userMessage.startsWith('.ttdl') || userMessage.startsWith('.tt '):
-                await tiktokCommand(sock, chatId, message);
                 commandExecuted = true;
                 break;
             default:
