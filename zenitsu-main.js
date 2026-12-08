@@ -823,14 +823,6 @@ async function handleMessages(sock, messageUpdate, printLog) {
                 }
                 commandExecuted = true;
                 break;
-            case userMessage.startsWith('.song'):
-                await songCommand(sock, chatId, message);
-                commandExecuted = true;
-                break;
-            case userMessage.startsWith('.play'):
-                await playCommand(sock, chatId, message);
-                commandExecuted = true;
-                break;
             case userMessage.startsWith('.tiktok') || userMessage.startsWith('.ttdl') || userMessage.startsWith('.tt '):
                 await tiktokCommand(sock, chatId, message);
                 commandExecuted = true;
