@@ -1,114 +1,93 @@
 const axios = require('axios');
 
-const PAIR_URL = 'https://gaajubot-mini.pxxlspace.cv/code';
-
 async function pairCommand(sock, chatId, message, q) {
     try {
-        // Pairing must happen in a private chat.
-        if (!chatId.endsWith('@s.whatsapp.net')) {
-            return sock.sendMessage(chatId, {
-                text: '❌ Please use .pair in your private chat with the bot.'
-            }, { quoted: message });
-        }
+        if (!q) {
+            return await sock.sendMessage(
+                chatId,
+                {
+                    text: `⚡ *Gaaju PAIR*
 
-        // Read number from q or message text.
-        const messageText =
-            message.body ||
-            message.message?.conversation ||
-            message.message?.extendedTextMessage?.text ||
-            '';
-
-        const input = q || messageText.replace(/^[.!#/]?pair\s*/i, '');
-
-        if (!input.trim()) {
-            return sock.sendMessage(chatId, {
-                text: `⚡ *GAAJU PAIR*
-
-Enter your WhatsApp number.
+Please enter a WhatsApp number.
 
 Example:
-.pair 2348069675806`
-            }, { quoted: message });
+.pair 23480696XXXX`
+                },
+                { quoted: message }
+            );
         }
 
-        const number = input.replace(/[^0-9]/g, '');
+        const number = q.replace(/[^0-9]/g, '');
 
         if (number.length < 7 || number.length > 15) {
-            return sock.sendMessage(chatId, {
-                text: '❌ Invalid WhatsApp number.'
-            }, { quoted: message });
+            return await sock.sendMessage(
+                chatId,
+                { text: '❌ Invalid WhatsApp number.' },
+                { quoted: message }
+            );
         }
 
-        // Only allow the account owner to request their own code.
-        const sender = message.key.participant || message.key.remoteJid;
-        const senderNumber = sender.split('@')[0].split(':')[0];
+        const whatsappID = `${number}@s.whatsapp.net`;
+        const result = await sock.onWhatsApp(whatsappID);
 
-        if (senderNumber !== number) {
-            return sock.sendMessage(chatId, {
-                text: '❌ You can only request a pairing code for your own WhatsApp number.'
-            }, { quoted: message });
+        if (!result?.[0]?.exists) {
+            return await sock.sendMessage(
+                chatId,
+                { text: '❌ That number is not registered on WhatsApp.' },
+                { quoted: message }
+            );
         }
 
-        await sock.sendMessage(chatId, {
-            text: '⏳ Generating your pairing code...'
-        }, { quoted: message });
-
-        const response = await axios.get(PAIR_URL, {
-            params: { number },
-            timeout: 30000,
-            headers: {
-                'User-Agent': 'GAAJU-MINI'
-            }
-        });
-
-        const data = response.data;
-
-        // Accept common API response formats.
-        const code =
-            data?.code ||
-            data?.pairingCode ||
-            data?.data?.code ||
-            data?.result?.code;
-
-        if (!code || typeof code !== 'string') {
-            console.error('Pair API response:', data);
-            throw new Error('Invalid pairing API response');
-        }
-
-        await sock.sendMessage(chatId, {
-            text: `╭─❖ *GAAJU PAIR* ❖─
-│
-│ ✅ *Pairing Code Generated*
-│
-│ 🔐 Code: *${code}*
-│
-│ Open WhatsApp → Linked Devices
-│ Select Link a Device and enter
-│ the code shown above.
-│
-╰──────────────
-⚡ Powered by Gaaju Tech`
-        }, { quoted: message });
-
-    } catch (error) {
-        console.error(
-            'Pair Command Error:',
-            error.response?.data || error.message
+        await sock.sendMessage(
+            chatId,
+            { text: '⚡ Generating pairing code...' },
+            { quoted: message }
         );
 
-        let errorText = '❌ Failed to generate pairing code.';
+        const response = await axios.get(
+            `https://gaajubot-mini.pxxlspace.cv/code?number=${number}`,
+            {
+                timeout: 30000,
+                headers: {
+                    'User-Agent': 'GAAJU-XMD'
+                }
+            }
+        );
 
-        if (error.code === 'ECONNABORTED') {
-            errorText = '⏱️ Pairing server timed out. Try again.';
-        } else if (error.response) {
-            errorText = `❌ Pairing server returned error ${error.response.status}.`;
-        } else if (error.message === 'Invalid pairing API response') {
-            errorText = '❌ Pairing server did not return a valid code.';
+        const code = response?.data?.code;
+
+        if (!code || code === 'Service Unavailable') {
+            throw new Error('Pairing service unavailable');
         }
 
-        await sock.sendMessage(chatId, {
-            text: errorText
-        }, { quoted: message });
+        await sock.sendMessage(
+            chatId,
+            {
+                text: `⚡ *PAIRING CODE*
+
+\`${code}\`
+
+Enter this code in WhatsApp to link your device.`
+            },
+            { quoted: message }
+        );
+
+    } catch (error) {
+        console.error('Pair Command Error:', error?.response?.data || error.message);
+
+        let text = '❌ Failed to generate pairing code.';
+
+        if (error.code === 'ECONNABORTED') {
+            text = '⏱️ Pairing server took too long to respond.';
+        } else if (error.response) {
+            text = `❌ Pairing server error: ${error.response.status}`;
+        }
+
+        await sock.sendMessage(
+            chatId,
+            { text },
+            { quoted: message }
+        );
     }
 }
 
